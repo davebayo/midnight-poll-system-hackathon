@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+
+  /* Aurora palette — soft violet/indigo/sky for the background,
+     deep indigo/violet for text, active states, and buttons. */
+  --color-aurora-50: #f8f7ff;
+  --color-aurora-100: #f0edff;
+  --color-aurora-200: #e0d9ff;
+  --color-mist-100: #e0f2fe;
+  --color-mist-200: #bfe3fb;
+  --color-bloom-100: #ffe4f1;
+  --color-bloom-200: #ffd0e6;
+
+  --color-ink-900: #1e1b4b;
+  --color-ink-800: #312e81;
+  --color-ink-700: #3730a3;
+  --color-ink-600: #4c1d95;
+
+  --color-accent-400: #a78bfa;
+  --color-accent-500: #8b5cf6;
+  --color-accent-600: #7c3aed;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--color-ink-800);
+  }
+}

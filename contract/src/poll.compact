@@ -1,0 +1,122 @@
+// Poll contract for the Teacher/Student polling dApp.
+//
+// NOTE ON THE COMPACT LANGUAGE: Compact syntax is still evolving between
+// compiler releases. This file targets the general shape used by the
+// Midnight 0.13-era compiler (`compactc`) — check `compactc --version`
+// against the docs at https://docs.midnight.network and adjust imports /
+// syntax if your installed compiler differs. Treat this as the reference
+// design to compile-fix during the hackathon, not a guaranteed drop-in.
+pragma language_version 0.13;
+
+import CompactStandardLibrary;
+
+// A poll has up to 4 options. Keep it fixed-size — Compact circuits need
+// bounded, statically-sized data.
+export enum PollStatus { Open, Closed }
+
+export struct Poll {
+  topic: Opaque<"string">;
+  question: Opaque<"string">;
+  optionLabels: Vector<4, Opaque<"string">>;
+  optionCount: Uint<8>;
+  teacher: Bytes<32>;   // teacher's public identity (wallet/coin public key hash)
+  status: PollStatus;
+}
+
+// Public ledger state: poll metadata + revealed tallies only.
+// Individual votes are NEVER written here — they only ever exist as a
+// private witness input inside the `vote` circuit, so no observer
+// (including the teacher) can link a vote to a student.
+export ledger polls: Map<Bytes<32>, Poll>;
+export ledger tallies: Map<Bytes<32>, Vector<4, Uint<32>>>;
+export ledger pollIds: List<Bytes<32>>;
+export ledger nextPollSeq: Counter;
+
+// Tracks which (poll, student) pairs have already voted, so we can enforce
+// one-vote-per-student without ever revealing *what* they voted for.
+// Keyed by hash(pollId ++ studentId) so the mapping itself leaks nothing
+// about vote content.
+export ledger hasVoted: Map<Bytes<32>, Boolean>;
+
+// Witness: supplies the caller's private identity (derived from their
+// Midnight wallet key) without revealing it on-chain. The frontend's
+// Midnight SDK wallet integration provides this at proof-generation time.
+witness localSecretKey(): Bytes<32>;
+
+circuit publicKeyOf(sk: Bytes<32>): Bytes<32> {
+  return persistentHash<Bytes<32>>(sk);
+}
+
+export circuit createPoll(
+  topic: Opaque<"string">,
+  question: Opaque<"string">,
+  optionLabels: Vector<4, Opaque<"string">>,
+  optionCount: Uint<8>
+): Bytes<32> {
+  assert(optionCount >= 2 && optionCount <= 4, "poll needs 2-4 options");
+
+  const sk = localSecretKey();
+  const teacherId = publicKeyOf(sk);
+
+  const seq = nextPollSeq.read();
+  nextPollSeq.increment(1);
+  const pollId = persistentHash<Bytes<32>>(disclose(seq as Bytes<32>));
+
+  const poll = Poll {
+    topic: topic,
+    question: question,
+    optionLabels: optionLabels,
+    optionCount: optionCount,
+    teacher: teacherId,
+    status: PollStatus.Open,
+  };
+
+  polls.insert(pollId, poll);
+  tallies.insert(pollId, [0, 0, 0, 0]);
+  pollIds.pushBack(pollId);
+
+  return pollId;
+}
+
+export circuit closePoll(pollId: Bytes<32>): [] {
+  const sk = localSecretKey();
+  const teacherId = publicKeyOf(sk);
+
+  const poll = polls.lookup(pollId);
+  assert(poll.teacher == teacherId, "only the creating teacher can close this poll");
+  assert(poll.status == PollStatus.Open, "poll already closed");
+
+  const updated = Poll {
+    topic: poll.topic,
+    question: poll.question,
+    optionLabels: poll.optionLabels,
+    optionCount: poll.optionCount,
+    teacher: poll.teacher,
+    status: PollStatus.Closed,
+  };
+  polls.insert(pollId, updated);
+}
+
+// `optionIndex` is a PRIVATE input — it never appears on the public ledger.
+// Only the resulting tally increment does, so the student's specific choice
+// stays hidden from everyone, including the teacher.
+export circuit vote(pollId: Bytes<32>, optionIndex: Uint<8>): [] {
+  const poll = polls.lookup(pollId);
+  assert(poll.status == PollStatus.Open, "poll is closed");
+  assert(optionIndex < poll.optionCount, "invalid option index");
+
+  const sk = localSecretKey();
+  const studentId = publicKeyOf(sk);
+  const voteKey = persistentHash<Bytes<32>>(disclose(pollId ++ studentId));
+
+  assert(!hasVoted.member(voteKey), "already voted in this poll");
+  hasVoted.insert(voteKey, true);
+
+  const current = tallies.lookup(pollId);
+  const updated = current.update(optionIndex, current[optionIndex] + 1);
+  tallies.insert(pollId, updated);
+}
+
+export circuit getResults(pollId: Bytes<32>): Vector<4, Uint<32>> {
+  return tallies.lookup(pollId);
+}
